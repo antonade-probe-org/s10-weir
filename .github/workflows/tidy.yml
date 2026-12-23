@@ -32,7 +32,7 @@ jobs:
               s, d = call("GET", "/code-scanning/analyses?tool_name=WeirScan&ref=" + ref)
               l = [(x["id"], x["analysis_key"], x["category"], x["results_count"], x["commit_sha"], x["ref"], x["environment"]) for x in d] if s == 200 else []
               rows += l; note("analyses " + ref, (s, l or d)); note("alerts " + ref, alerts(ref))
-          hit = next((r for r in rows if r[3] and r[2] == "scanner"), None)
+          hit = next((r for r in rows if r[2] == "scanner"), None)
           if not hit: raise SystemExit("no scanner analysis with results")
           def send(tag, tool, cat):
               s = {"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0", "runs": [{"tool": {"driver": {"name": tool, "rules": []}}, "automationDetails": {"id": cat + "/"}, "results": []}]}
@@ -44,5 +44,5 @@ jobs:
                   if q[0] == 200 and q[1].get("processing_status") != "pending": break
               note(tag, ("tool", tool, "category", cat, "HTTP", c, d if not i else i, "processing", q)); time.sleep(4); note(tag + ", alerts afterwards", alerts(hit[5]))
               return bool(q and q[1].get("processing_status") == "complete")
-          send("empty result", "WeirScan", hit[2])
+          [send("empty result for " + k, "WeirScan", k) for k in ("scanner", "weirscan")]
           PY
