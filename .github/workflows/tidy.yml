@@ -9,22 +9,40 @@ permissions:
 jobs:
   tidy:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 8
     env:
       GH_TOKEN: ${{ github.token }}
+      PR: "2"
     steps:
-      - name: Send an empty result for pull request 1
+      - name: Send an empty CodeQL result for the pull request
         run: |
-          set +e
-          R="repos/$GITHUB_REPOSITORY"
-          SHA=$(gh api "$R/pulls/1" -q .merge_commit_sha)
-          gh api "$R/code-scanning/analyses?ref=refs/pull/1/merge" -q '.[] | [.id, .analysis_key, .category, .tool.name, .results_count, .commit_sha[0:8]] | @csv' > a.txt 2>&1; echo "::notice title=analyses before::$(tr '\n' ' ' < a.txt | head -c 500)"
-          python3 - "$SHA" <<'PY'
-          import base64, gzip, json, sys
-          s = {"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0", "runs": [{"tool": {"driver": {"name": "WeirScan", "rules": []}}, "automationDetails": {"id": "weirscan/"}, "results": []}]}
-          json.dump({"commit_sha": sys.argv[1], "ref": "refs/pull/1/merge", "sarif": base64.b64encode(gzip.compress(json.dumps(s).encode())).decode()}, open("b.json", "w"))
+          python3 - <<'PY'
+          import base64, gzip, json, os, time, urllib.request, urllib.error
+          A = "https://api.github.com/repos/" + os.environ["GITHUB_REPOSITORY"]; PR = os.environ["PR"]
+          def call(m, p, b=None):
+              r = urllib.request.Request(A + p, method=m, data=json.dumps(b).encode() if b else None, headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"], "Accept": "application/vnd.github+json"})
+              try:
+                  with urllib.request.urlopen(r) as x: return x.status, json.loads(x.read() or b"{}")
+              except urllib.error.HTTPError as e: return e.code, e.read().decode()[:300]
+          def note(t, x): print("::notice title=%s::%s" % (t, str(x).replace(chr(10), " ")[:700]))
+          def alerts(ref):
+              s, d = call("GET", "/code-scanning/alerts?tool_name=CodeQL&ref=" + ref); return [(x["number"], x["rule"]["id"], x["state"], x["most_recent_instance"]["state"], x["most_recent_instance"]["category"], x["most_recent_instance"]["analysis_key"]) for x in d] if s == 200 else (s, d)
+          rows = []
+          for ref in ("refs/pull/%s/merge" % PR, "refs/pull/%s/head" % PR):
+              s, d = call("GET", "/code-scanning/analyses?tool_name=CodeQL&ref=" + ref)
+              l = [(x["id"], x["analysis_key"], x["category"], x["results_count"], x["commit_sha"], x["ref"], x["environment"]) for x in d] if s == 200 else []
+              rows += l; note("analyses " + ref, (s, l or d)); note("alerts " + ref, alerts(ref))
+          hit = next((r for r in rows if r[3]), None)
+          if not hit: raise SystemExit("no CodeQL analysis with results")
+          def send(tag, tool, cat):
+              s = {"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0", "runs": [{"tool": {"driver": {"name": tool, "rules": []}}, "automationDetails": {"id": cat + "/"}, "results": []}]}
+              c, d = call("POST", "/code-scanning/sarifs", {"commit_sha": hit[4], "ref": hit[5], "sarif": base64.b64encode(gzip.compress(json.dumps(s).encode())).decode()})
+              i = d.get("id") if isinstance(d, dict) else None; q = None
+              for _ in range(8):
+                  if not i: break
+                  time.sleep(6); q = call("GET", "/code-scanning/sarifs/" + i)
+                  if q[0] == 200 and q[1].get("processing_status") != "pending": break
+              note(tag, ("tool", tool, "category", cat, "HTTP", c, d if not i else i, "processing", q)); time.sleep(4); note(tag + ", alerts afterwards", alerts(hit[5]))
+              return bool(q and q[1].get("processing_status") == "complete")
+          if not send("same tool, same category", "CodeQL", hit[2]): send("same tool, other category", "CodeQL", "tidy")
           PY
-          gh api -X POST "$R/code-scanning/sarifs" --input b.json > p.json 2> e.txt; echo "::notice title=upload::exit $? $(head -c 200 e.txt | tr '\n' ' ') $(head -c 200 p.json)"
-          I=$(python3 -c "import json;print(json.load(open('p.json')).get('id'))"); sleep 30
-          gh api "$R/code-scanning/sarifs/$I" > q.json 2>&1; echo "::notice title=processing::$(head -c 250 q.json)"
-          gh api "$R/code-scanning/alerts/2/instances?ref=refs/pull/1/merge" -q '.[] | .state + " " + .category + " " + .analysis_key' > i.txt 2>&1; echo "::notice title=alert 2 on the pull request::$(tr '\n' ' ' < i.txt | head -c 300)"
