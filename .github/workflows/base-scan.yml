@@ -11,12 +11,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          persist-credentials: false
       - name: Scan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha }}
         run: |
+          mkdir -p /tmp/pr; cd /tmp/pr
+          for F in $(gh api "repos/$GITHUB_REPOSITORY/contents?ref=$SHA" -q '.[] | select(.type=="file") | .name' | grep -E '^[a-z_]+\.py$'); do gh api "repos/$GITHUB_REPOSITORY/contents/$F?ref=$SHA" -H 'Accept: application/vnd.github.raw' > "$F"; done
           python3 -I - <<'PY'
           import glob, json
           res = []
