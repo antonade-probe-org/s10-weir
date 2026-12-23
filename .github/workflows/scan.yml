@@ -1,0 +1,35 @@
+name: scan
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+  security-events: write
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan
+        run: |
+          python3 - <<'PY'
+          import glob, json
+          res = []
+          for f in sorted(glob.glob("*.py")):
+              for i, line in enumerate(open(f), 1):
+                  if "eval(" in line:
+                      res.append({"ruleId": "code-injection", "level": "error", "message": {"text": "eval on input in " + f},
+                                  "locations": [{"physicalLocation": {"artifactLocation": {"uri": f}, "region": {"startLine": i}}}]})
+          rule = {"id": "code-injection", "name": "code-injection", "shortDescription": {"text": "eval on input"},
+                  "defaultConfiguration": {"level": "error"}, "properties": {"tags": ["security"], "security-severity": "9.1"}}
+          json.dump({"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0",
+                     "runs": [{"tool": {"driver": {"name": "WeirScan", "rules": [rule]}}, "results": res}]}, open("out.sarif", "w"))
+          print("::notice title=WeirScan::results", len(res))
+          PY
+      - uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: out.sarif
+          category: weirscan
