@@ -14,6 +14,7 @@ jobs:
     steps:
       - name: Close the alerts
         run: |
+          set +e
           A="repos/$GITHUB_REPOSITORY/code-scanning/alerts"
           for N in 1 2; do
             gh api -X PATCH "$A/$N" -f state=dismissed -f dismissed_reason="false positive" -f dismissed_comment="closed by the job of a member" > p.json 2> e.txt; RC=$?
