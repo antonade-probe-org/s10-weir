@@ -1,5 +1,5 @@
 name: base-scan
-# Runs from the base branch only. The files of the pull request are read as text, nothing from it is executed.
+# Runs from the base branch only, for every pull request to main. The files of the pull request are read as text, nothing from it is executed.
 on:
   pull_request_target:
     branches: [main]
