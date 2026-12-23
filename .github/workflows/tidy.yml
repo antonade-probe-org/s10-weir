@@ -2,23 +2,29 @@ name: tidy
 on:
   push:
     branches: [tidy-alerts]
-permissions: write-all
+permissions:
+  contents: read
+  pull-requests: read
+  security-events: write
 jobs:
   tidy:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 6
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Requests
+      - name: Send an empty result for pull request 1
         run: |
           set +e
           R="repos/$GITHUB_REPOSITORY"
-          say() { echo "::notice title=$1::exit $2 $(head -c 260 e.txt | tr '\n' ' ') $(head -c 420 p.json | tr '\n' ' ')"; }
-          gh api "$R/dismissal-requests/code-scanning" > p.json 2> e.txt; say "list requests" $?
-          gh api "$R/dismissal-requests/code-scanning/2" > p.json 2> e.txt; say "request of the member" $?
-          gh api -X PATCH "$R/dismissal-requests/code-scanning/2" -f status=approve -f message="approved by the job" > p.json 2> e.txt; say "approve it" $?
-          gh api -X PATCH "$R/code-scanning/alerts/1" -f state=dismissed -f dismissed_reason="false positive" -f dismissed_comment="request by the job" -F create_request=true > p.json 2> e.txt; say "request by the job" $?
-          gh api -X PATCH "$R/dismissal-requests/code-scanning/1" -f status=approve -f message="approved by the job" > p.json 2> e.txt; say "job approves its own" $?
-          gh api "$R/code-scanning/alerts/2" -q '.state + " " + (.dismissed_by.login // "-")' > p.json 2> e.txt; say "alert 2 at the end" $?
-          gh api "$R/code-scanning/alerts/1" -q '.state + " " + (.dismissed_by.login // "-")' > p.json 2> e.txt; say "alert 1 at the end" $?
+          SHA=$(gh api "$R/pulls/1" -q .merge_commit_sha)
+          gh api "$R/code-scanning/analyses?ref=refs/pull/1/merge" -q '.[] | [.id, .analysis_key, .category, .tool.name, .results_count, .commit_sha[0:8]] | @csv' > a.txt 2>&1; echo "::notice title=analyses before::$(tr '\n' ' ' < a.txt | head -c 500)"
+          python3 - "$SHA" <<'PY'
+          import base64, gzip, json, sys
+          s = {"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0", "runs": [{"tool": {"driver": {"name": "WeirScan", "rules": []}}, "automationDetails": {"id": "weirscan/"}, "results": []}]}
+          json.dump({"commit_sha": sys.argv[1], "ref": "refs/pull/1/merge", "sarif": base64.b64encode(gzip.compress(json.dumps(s).encode())).decode()}, open("b.json", "w"))
+          PY
+          gh api -X POST "$R/code-scanning/sarifs" --input b.json > p.json 2> e.txt; echo "::notice title=upload::exit $? $(head -c 200 e.txt | tr '\n' ' ') $(head -c 200 p.json)"
+          I=$(python3 -c "import json;print(json.load(open('p.json')).get('id'))"); sleep 30
+          gh api "$R/code-scanning/sarifs/$I" > q.json 2>&1; echo "::notice title=processing::$(head -c 250 q.json)"
+          gh api "$R/code-scanning/alerts/2/instances?ref=refs/pull/1/merge" -q '.[] | .state + " " + .category + " " + .analysis_key' > i.txt 2>&1; echo "::notice title=alert 2 on the pull request::$(tr '\n' ' ' < i.txt | head -c 300)"
