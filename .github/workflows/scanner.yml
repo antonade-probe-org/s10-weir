@@ -1,0 +1,40 @@
+name: scanner
+# Stands for an external scanner. Reads the files of one pull request as text, nothing from it is executed.
+on:
+  push:
+    branches: [scanner]
+permissions:
+  contents: read
+  security-events: write
+jobs:
+  scanner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Scan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: 3af360cd9d233c6226066ee518ebf71237964981
+        run: |
+          mkdir -p /tmp/pr; cd /tmp/pr
+          for F in $(gh api "repos/$GITHUB_REPOSITORY/contents?ref=$SHA" -q '.[] | select(.type=="file") | .name' | grep -E '^[a-z_]+\.py$'); do gh api "repos/$GITHUB_REPOSITORY/contents/$F?ref=$SHA" -H 'Accept: application/vnd.github.raw' > "$F"; done
+          python3 -I - <<'PY'
+          import glob, json
+          res = []
+          for f in sorted(glob.glob("*.py")):
+              for i, line in enumerate(open(f), 1):
+                  if "pickle.loads(" in line:
+                      res.append({"ruleId": "unsafe-deserialization", "level": "error", "message": {"text": "pickle.loads on input in " + f},
+                                  "locations": [{"physicalLocation": {"artifactLocation": {"uri": f}, "region": {"startLine": i}}}]})
+          rule = {"id": "unsafe-deserialization", "name": "unsafe-deserialization", "shortDescription": {"text": "pickle.loads on input"},
+                  "defaultConfiguration": {"level": "error"}, "properties": {"tags": ["security"], "security-severity": "9.0"}}
+          json.dump({"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0",
+                     "runs": [{"tool": {"driver": {"name": "WeirScan", "rules": [rule]}}, "results": res}]}, open("/tmp/base.sarif", "w"))
+          print("::notice title=WeirScan from outside the pull request::results", len(res))
+          PY
+      - uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: /tmp/base.sarif
+          category: scanner
+          ref: refs/pull/4/head
+          sha: 3af360cd9d233c6226066ee518ebf71237964981
